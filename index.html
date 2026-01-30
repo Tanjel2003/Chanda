@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, orientation=landscape">
+    <title>Chasing Game - Fixed Reset</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #f1f2f6; font-family: 'Arial', sans-serif; }
+        canvas { display: block; background: #fff; touch-action: none; cursor: crosshair; }
+        
+        #orientation-warning {
+            display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #2d3436; color: white; text-align: center; z-index: 9999;
+            flex-direction: column; justify-content: center; align-items: center;
+        }
+
+        @media screen and (orientation: portrait) {
+            #orientation-warning { display: flex; }
+        }
+
+        #ui { 
+            position: absolute; top: 10px; width: 100%; text-align: center;
+            font-size: clamp(14px, 3.5vw, 22px); font-weight: bold; color: #2f3542; 
+            pointer-events: none; text-shadow: 1px 1px 3px rgba(255,255,255,0.8); z-index: 10;
+        }
+
+        #footer {
+            position: absolute; bottom: 5px; width: 100%; text-align: center;
+            font-size: 10px; color: #bdc3c7; font-weight: normal; 
+            letter-spacing: 1px; pointer-events: none;
+        }
+
+        #gameOverScreen {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(255, 255, 255, 0.98); padding: 25px; border-radius: 15px;
+            text-align: center; display: none; box-shadow: 0 10px 40px rgba(0,0,0,0.5);
+            border: 5px solid #ff4757; z-index: 1000; width: 70%; max-width: 380px;
+        }
+
+        button {
+            padding: 12px 30px; font-size: 20px; cursor: pointer; background: #2f3542;
+            color: white; border: none; border-radius: 10px; margin-top: 15px;
+            -webkit-appearance: none;
+        }
+    </style>
+</head>
+<body>
+
+<div id="orientation-warning">
+    <h1>দয়া করে ফোনটি আড়াআড়ি (Landscape) করুন</h1>
+    <p>ভালোভাবে খেলার জন্য এটি জরুরি।</p>
+</div>
+
+<div id="ui">জনতার হাত থেকে চাঁদাবাজকে বাঁচিয়ে চাঁদার ভাগ নিন: <span id="scoreVal" style="color:#27ae60">০</span> টাকা</div>
+
+<div id="gameOverScreen">
+    <h1 style="color: #ff4757; margin-bottom: 5px;">ধরা খেয়েছেন!</h1>
+    <p id="finalScoreText" style="font-size: 18px; font-weight: bold;">মোট চাঁদার ভাগ: ০ টাকা</p>
+    <button onclick="resetGame()">আবার খেলুন</button>
+</div>
+
+<div id="footer">Developed by TANJEL</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const scoreVal = document.getElementById("scoreVal");
+    const gameOverScreen = document.getElementById("gameOverScreen");
+    const finalScoreText = document.getElementById("finalScoreText");
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    let score = 0, gameOver = false, runner, chasers = [], particles = [], rewardTexts = [];
+    let spawnerInterval = null;
+
+    const runnerImg = new Image(); 
+    runnerImg.src = 'https://i.ibb.co.com/k66dnwjq/Untitled-design-1.png'; 
+
+    const chaserImg = new Image(); 
+    chaserImg.src = 'https://i.ibb.co.com/XfMQG38V/Untitled-design.png';
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playEffect(freq, type, duration) {
+        if(audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.type = type; osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.start(); osc.stop(audioCtx.currentTime + duration);
+    }
+
+    class Particle {
+        constructor(x, y, color) {
+            this.x = x; this.y = y;
+            this.size = Math.random() * 8 + 3;
+            this.speedX = (Math.random() - 0.5) * 15;
+            this.speedY = (Math.random() - 0.5) * 15;
+            this.color = color; this.alpha = 1;
+        }
+        update() { this.x += this.speedX; this.y += this.speedY; this.alpha -= 0.03; }
+        draw() {
+            ctx.globalAlpha = this.alpha; ctx.fillStyle = this.color;
+            ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill();
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    class FloatingText {
+        constructor(x, y) { this.x = x; this.y = y; this.alpha = 1; }
+        update() { this.y -= 2.5; this.alpha -= 0.025; }
+        draw() {
+            ctx.globalAlpha = this.alpha; ctx.fillStyle = "#27ae60";
+            ctx.font = "bold 20px Arial"; ctx.textAlign = "center";
+            ctx.fillText("+১০", this.x, this.y); ctx.globalAlpha = 1;
+        }
+    }
+
+    class Character {
+        constructor(img, x, y, size, speed, text, isRunner) {
+            this.img = img; this.x = x; this.y = y; this.size = size;
+            this.speed = speed; this.text = text; this.isRunner = isRunner;
+        }
+        draw() {
+            let bob = Math.sin(Date.now() / 150) * 15; 
+            ctx.drawImage(this.img, this.x, this.y + (this.isRunner ? bob : 0), this.size, this.size);
+            ctx.fillStyle = this.isRunner ? "#ff4757" : "#1e90ff";
+            ctx.font = "bold 14px Arial"; ctx.textAlign = "center";
+            ctx.fillText(this.text, this.x + this.size/2, this.y + (this.isRunner ? bob : 0) - 10);
+        }
+        update() {
+            this.x -= this.speed;
+            const stopPoint = canvas.width * 0.15;
+            if (this.isRunner && this.x < stopPoint) this.x = stopPoint;
+        }
+    }
+
+    function spawn() {
+        if (gameOver) return;
+        const count = Math.floor(Math.random() * 2) + 2; 
+        for(let i=0; i<count; i++){
+            let y = Math.random() * (canvas.height - 150) + 50;
+            chasers.push(new Character(chaserImg, canvas.width + (i*150), y, 90, 3.5 + Math.random() * 4, "চাঁদাবাজকে ধর!", false));
+        }
+    }
+
+    function init() {
+        score = 0; gameOver = false; chasers = []; particles = []; rewardTexts = [];
+        scoreVal.innerText = "০"; gameOverScreen.style.display = "none";
+        runner = new Character(runnerImg, canvas.width - 200, canvas.height/2 - 50, 100, 5, "বাঁচাও বাঁচাও!", true);
+        
+        if(spawnerInterval) clearInterval(spawnerInterval);
+        spawnerInterval = setInterval(spawn, 1200);
+    }
+
+    function triggerGameOver(x, y) {
+        gameOver = true; playEffect(50, 'square', 0.6);
+        clearInterval(spawnerInterval);
+        for(let i=0; i<40; i++) particles.push(new Particle(x, y, `rgba(40, 40, 40, ${Math.random()})`));
+        setTimeout(() => { 
+            finalScoreText.innerText = "মোট চাঁদার ভাগ: " + score + " টাকা"; 
+            gameOverScreen.style.display = "block"; 
+        }, 500);
+    }
+
+    function gameLoop() {
+        if (gameOver) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        runner.update(); runner.draw();
+        for (let i = chasers.length - 1; i >= 0; i--) {
+            let c = chasers[i]; c.update(); c.draw();
+            let dx = (runner.x + 50) - (c.x + 45);
+            let dy = (runner.y + 50) - (c.y + 45);
+            if (Math.sqrt(dx*dx + dy*dy) < 60) triggerGameOver(runner.x + 50, runner.y + 50);
+            if (c.x < -150) chasers.splice(i, 1);
+        }
+        particles.forEach((p, i) => { p.update(); p.draw(); if (p.alpha <= 0) particles.splice(i, 1); });
+        rewardTexts.forEach((t, i) => { t.update(); t.draw(); if (t.alpha <= 0) rewardTexts.splice(i, 1); });
+        requestAnimationFrame(gameLoop);
+    }
+
+    function handleInteraction(clientX, clientY) {
+        if (gameOver) return;
+        for (let i = chasers.length - 1; i >= 0; i--) {
+            let c = chasers[i];
+            if (clientX > c.x && clientX < c.x + 90 && clientY > c.y && clientY < c.y + 90) {
+                for(let j=0; j<20; j++) particles.push(new Particle(clientX, clientY, `hsl(${Math.random()*360}, 80%, 60%)`));
+                rewardTexts.push(new FloatingText(clientX, clientY - 40));
+                playEffect(400, 'sine', 0.1);
+                chasers.splice(i, 1); score += 10; scoreVal.innerText = score;
+                break;
+            }
+        }
+    }
+
+    canvas.addEventListener('mousedown', e => handleInteraction(e.clientX, e.clientY));
+    canvas.addEventListener('touchstart', e => { 
+        handleInteraction(e.touches[0].clientX, e.touches[0].clientY); 
+        e.preventDefault(); 
+    }, {passive: false});
+
+    function resetGame() {
+        init();
+        requestAnimationFrame(gameLoop); // লুপটি পুনরায় চালু করার জন্য এটি জরুরি
+    }
+
+    let loaded = 0;
+    const check = () => { if (++loaded === 2) { init(); gameLoop(); } };
+    runnerImg.onload = check; chaserImg.onload = check;
+
+    window.onresize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
+</script>
+
+</body>
+</html>
